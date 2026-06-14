@@ -1,8 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server'
 
 export async function POST(req: NextRequest) {
-  const { latex } = await req.json() as { latex: string }
+  const { latex, companyName } = await req.json() as { latex: string; companyName?: string }
   if (!latex) return NextResponse.json({ error: 'latex is required' }, { status: 400 })
+
+  const safeName = (companyName ?? 'company')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_|_$/g, '')
+  const filename = `akshitha_${safeName}.pdf`
 
   try {
     const form = new FormData()
@@ -23,7 +29,7 @@ export async function POST(req: NextRequest) {
     return new NextResponse(pdf, {
       headers: {
         'Content-Type': 'application/pdf',
-        'Content-Disposition': 'attachment; filename="tailored-resume.pdf"',
+        'Content-Disposition': `attachment; filename="${filename}"`,
       },
     })
   } catch (e: unknown) {

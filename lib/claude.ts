@@ -7,6 +7,15 @@ const client = new OpenAI({
 
 const MODEL = "meta/llama-3.3-70b-instruct";
 
+export interface ScoreResult {
+  ats_score: number;
+  ats_reasoning: string;
+  keyword_gaps: string[];
+  keyword_matches: string[];
+  relevant_project: string;
+  relevant_project_details: string;
+}
+
 export interface TailoringResult {
   latex: string;
   original_ats_score: number;
@@ -40,7 +49,7 @@ function extractFirstJson(text: string): { json: string; end: number } | null {
   return null;
 }
 
-function buildResult(latex: string, meta: Record<string, unknown>): TailoringResult {
+function buildTailoringResult(latex: string, meta: Record<string, unknown>): TailoringResult {
   return {
     latex,
     original_ats_score: Number(meta.original_ats_score) || 50,
@@ -51,32 +60,30 @@ function buildResult(latex: string, meta: Record<string, unknown>): TailoringRes
   };
 }
 
-function parseResponse(text: string): TailoringResult {
-  // Strategy 1: METADATA: {...}\nLATEX:\n<latex>
+function parseTailoringResponse(text: string): TailoringResult {
+  // Strategy 1: METADATA:\n{...}\nLATEX:\n<latex>
   const latexMarker = text.match(/\nLATEX:\s*\n/);
   if (latexMarker?.index !== undefined) {
     const latex = text.slice(latexMarker.index + latexMarker[0].length).trim();
     const before = text.slice(0, latexMarker.index);
     const jr = extractFirstJson(before);
     if (jr && latex.includes("\\documentclass")) {
-      try { return buildResult(latex, JSON.parse(jr.json)); } catch {}
+      try { return buildTailoringResult(latex, JSON.parse(jr.json)); } catch {}
     }
   }
 
-  // Strategy 2: JSON block, then \documentclass appears in plain text after it
+  // Strategy 2: first JSON block, LaTeX follows in plain text
   const jr = extractFirstJson(text);
   if (jr) {
     try {
       const meta = JSON.parse(jr.json) as Record<string, unknown>;
-      // 2a: latex embedded as a JSON string field
       if (typeof meta.latex === "string" && meta.latex.includes("\\documentclass")) {
-        return buildResult(meta.latex, meta);
+        return buildTailoringResult(meta.latex, meta);
       }
-      // 2b: LaTeX follows the JSON block in plain text
       const after = text.slice(jr.end);
       const latexStart = after.indexOf("\\documentclass");
       if (latexStart !== -1) {
-        return buildResult(after.slice(latexStart).trim(), meta);
+        return buildTailoringResult(after.slice(latexStart).trim(), meta);
       }
     } catch {}
   }
@@ -84,12 +91,72 @@ function parseResponse(text: string): TailoringResult {
   throw new Error("Model returned an unrecognisable format — try again.");
 }
 
+export async function scoreResume(params: {
+  latex: string;
+  jd: string;
+  portfolio: string;
+}): Promise<ScoreResult> {
+  const { latex, jd, portfolio } = params;
+
+  const completion = await client.chat.completions.create({
+    model: MODEL,
+    temperature: 0.2,
+    top_p: 0.7,
+    max_tokens: 1024,
+    messages: [
+      {
+        role: "user",
+        content: `You are a resume ATS expert. Score this resume against the job description WITHOUT making any changes.
+Also identify which portfolio project is MOST relevant to this JD.
+
+Output ONLY valid JSON, no markdown fences.
+
+<job_description>
+${jd}
+</job_description>
+
+<resume_latex>
+${latex}
+</resume_latex>
+
+<portfolio_projects>
+${portfolio.slice(0, 6000)}
+</portfolio_projects>
+
+Return exactly:
+{
+  "ats_score": 62,
+  "ats_reasoning": "one sentence on why this score",
+  "keyword_gaps": ["top 5 JD keywords missing from resume"],
+  "keyword_matches": ["top 5 JD keywords already in resume"],
+  "relevant_project": "Project name from portfolio",
+  "relevant_project_details": "2-3 sentences summarising the most relevant technical details, metrics and tech stack from that project that should be woven into the resume"
+}`,
+      },
+    ],
+  });
+
+  const text = completion.choices[0]?.message?.content ?? "";
+  const jr = extractFirstJson(text);
+  if (!jr) throw new Error("Model returned no valid JSON");
+  const parsed = JSON.parse(jr.json) as ScoreResult;
+  return {
+    ats_score: Number(parsed.ats_score) || 50,
+    ats_reasoning: parsed.ats_reasoning ?? "",
+    keyword_gaps: Array.isArray(parsed.keyword_gaps) ? parsed.keyword_gaps : [],
+    keyword_matches: Array.isArray(parsed.keyword_matches) ? parsed.keyword_matches : [],
+    relevant_project: parsed.relevant_project ?? "",
+    relevant_project_details: parsed.relevant_project_details ?? "",
+  };
+}
+
 export async function tailorResume(params: {
   latex: string;
   jd: string;
   portfolio: string;
+  originalAtsScore: number;
 }): Promise<TailoringResult> {
-  const { latex, jd, portfolio } = params;
+  const { latex, jd, portfolio, originalAtsScore } = params;
 
   const completion = await client.chat.completions.create({
     model: MODEL,
@@ -100,42 +167,41 @@ export async function tailorResume(params: {
       {
         role: "user",
         content: `You are an expert resume tailoring assistant.
+The original resume has an ATS score of ${originalAtsScore}/100 against this JD.
+Rewrite it to improve the score by mirroring JD keywords and weaving in the relevant project details.
 
-Task:
-1. Score the ORIGINAL resume against the job description (before changes).
-2. Rewrite the resume to match the JD keywords — use the portfolio projects to strengthen bullet points.
-3. Return the COMPLETE tailored LaTeX and the after score.
-
-CRITICAL: Your response must be in EXACTLY this format — two sections:
+Your response MUST be in EXACTLY this format:
 
 METADATA:
-{"original_ats_score": 45, "ats_score": 78, "ats_reasoning": "one sentence", "keyword_gaps": ["gap1","gap2","gap3"], "keyword_matches": ["match1","match2","match3"]}
+{"original_ats_score": ${originalAtsScore}, "ats_score": 85, "ats_reasoning": "one sentence", "keyword_gaps": ["gap1","gap2","gap3"], "keyword_matches": ["match1","match2","match3"]}
 
 LATEX:
-[The COMPLETE tailored LaTeX document — every single line from \\documentclass to \\end{document}]
+[The COMPLETE tailored LaTeX document — every line from \\documentclass to \\end{document}]
 
-Rules for the LaTeX:
-- Include EVERY line of the original — do not skip, truncate or summarise
+Rules:
+- Include EVERY line of the original — do not skip or truncate
 - Only change: summary text, bullet point wording, skills ordering
 - Mirror JD keywords exactly in bullet points
-- Use portfolio project details to strengthen relevant bullets
-- Do NOT change: name, contact info, company names, job titles, dates, education, LaTeX commands/formatting
+- Weave the relevant project details into appropriate bullet points
+- Do NOT change: name, contact info, company names, job titles, dates, education, LaTeX commands
 
 <job_description>
 ${jd}
 </job_description>
 
+<relevant_project_to_incorporate>
+${portfolio}
+</relevant_project_to_incorporate>
+
 <original_latex_resume>
 ${latex}
-</original_latex_resume>
-
-${portfolio ? `<portfolio_projects>\n${portfolio}\n</portfolio_projects>` : ""}`,
+</original_latex_resume>`,
       },
     ],
   });
 
   const text = completion.choices[0]?.message?.content ?? "";
-  return parseResponse(text);
+  return parseTailoringResponse(text);
 }
 
 export async function draftCoverEmail(params: {
@@ -155,7 +221,7 @@ export async function draftCoverEmail(params: {
     messages: [
       {
         role: "user",
-        content: `Draft a concise, professional cover email for this job application. Output ONLY valid JSON with no markdown fences.
+        content: `Draft a concise, professional cover email. Output ONLY valid JSON, no markdown fences.
 
 Candidate: ${candidateName}
 Role: ${roleName} at ${companyName}
@@ -168,38 +234,13 @@ ${jd}
 ${portfolio}
 </portfolio_context>
 
-Return: { "subject": "...", "body": "..." }
-- Subject: under 60 chars, specific to role
-- Body: 3 short paragraphs, no filler phrases, references specific JD requirements`,
+Return: { "subject": "...", "body": "..." }`,
       },
     ],
   });
 
   const text = completion.choices[0]?.message?.content ?? "";
-  const jsonMatch = text.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) throw new Error("Model returned no valid JSON");
-  return JSON.parse(jsonMatch[0]) as EmailDraft;
-}
-
-export async function extractPortfolioData(rawText: string): Promise<string> {
-  const completion = await client.chat.completions.create({
-    model: MODEL,
-    temperature: 0.2,
-    top_p: 0.7,
-    max_tokens: 2048,
-    messages: [
-      {
-        role: "user",
-        content: `Extract structured professional data from this portfolio/GitHub content. Summarize projects, skills, and experience in a compact format suitable for resume tailoring context.
-
-<raw_content>
-${rawText.slice(0, 8000)}
-</raw_content>
-
-Return a concise markdown summary with sections: Skills, Projects (name, tech stack, impact), Experience.`,
-      },
-    ],
-  });
-
-  return completion.choices[0]?.message?.content ?? "";
+  const jr = extractFirstJson(text);
+  if (!jr) throw new Error("Model returned no valid JSON");
+  return JSON.parse(jr.json) as EmailDraft;
 }
