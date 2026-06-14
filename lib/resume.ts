@@ -248,12 +248,9 @@ export const DEFAULT_RESUME_LATEX = String.raw`%%%%
   \section{Certifications}
 
   \begin{resume_list}
-    \item \href{https://drive.google.com/file/d/1TqMBDeMF6u3ZcoJ_hkBTqFxpLBnIXN69/view}{%
-          The LLM Course -- Hugging Face Instructors}
-    \item \href{https://drive.google.com/file/d/1hKhinkMpRFiWO36zBNSVSkK7vpnMBrRd/view}{%
-          Data Science using Python Programming}
-    \item \href{https://courses.cognitiveclass.ai/certificates/511a78c9c0d44c01a7f77678372352d8}{%
-          Python 101 for Data Science -- IBM}
+    \item \href{https://drive.google.com/file/d/1TqMBDeMF6u3ZcoJ_hkBTqFxpLBnIXN69/view}{The LLM Course -- Hugging Face Instructors}
+    \item \href{https://drive.google.com/file/d/1hKhinkMpRFiWO36zBNSVSkK7vpnMBrRd/view}{Data Science using Python Programming}
+    \item \href{https://courses.cognitiveclass.ai/certificates/511a78c9c0d44c01a7f77678372352d8}{Python 101 for Data Science -- IBM}
   \end{resume_list}
 
 \end{document}`
