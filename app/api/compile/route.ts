@@ -10,9 +10,13 @@ export async function POST(req: NextRequest) {
     .replace(/^_|_$/g, '')
   const filename = `akshitha_${safeName}.pdf`
 
+  // Collapse multi-line \href{url}{%\n  text} → \href{url}{text}
+  // The online compiler chokes on {%\n followed by indented text
+  const sanitized = latex.replace(/\{%\s*\n\s*([^}]+?)\s*\}/g, '{$1}')
+
   try {
     const form = new FormData()
-    form.append('file[]', new Blob([latex], { type: 'application/x-tex' }), 'main.tex')
+    form.append('file[]', new Blob([sanitized], { type: 'application/x-tex' }), 'main.tex')
     form.append('compiler', 'pdflatex')
 
     const res = await fetch('https://latex.ytotech.com/builds/sync', {
